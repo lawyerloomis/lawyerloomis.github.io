@@ -368,20 +368,23 @@ export async function deleteMedia(id) {
 /* A copy of each message by email, through FormSubmit.co. Resolves true if it was accepted. */
 async function emailCopy(data) {
   if (!emailCopyTo) return false;
+  // A plain form post (no custom headers) needs no CORS preflight, so it can safely use keepalive
+  const fields = {
+    _subject: `New website message from ${data.name || 'a visitor'}`,
+    _template: 'table',
+    Name: data.name,
+    Phone: data.phone,
+    Email: data.email,
+    'Help with': data.topic,
+    Message: data.message,
+    'Sent from': location.origin + location.pathname
+  };
+  if (data.email) fields._replyto = data.email;
   const res = await fetch('https://formsubmit.co/ajax/' + encodeURIComponent(emailCopyTo), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({
-      _subject: `New website message from ${data.name || 'a visitor'}`,
-      _template: 'table',
-      _replyto: data.email || undefined,
-      Name: data.name,
-      Phone: data.phone,
-      Email: data.email,
-      'Help with': data.topic,
-      Message: data.message,
-      'Sent from': location.origin + location.pathname
-    })
+    keepalive: true,
+    headers: { Accept: 'application/json' },
+    body: new URLSearchParams(fields)
   });
   const out = await res.json().catch(() => ({}));
   return res.ok && String(out.success) === 'true';
@@ -401,16 +404,20 @@ export async function sendMessage(msg) {
     demoNotify();
     return;
   }
-  const inbox = mode === 'live'
-    ? (async () => {
-        const db = await sb();
-        check(await db.from('messages').insert(data));
-        return true;
-      })()
-    : Promise.resolve(false);
-  const results = await Promise.allSettled([inbox, emailCopy(data)]);
-  results.forEach((r) => { if (r.status === 'rejected') console.warn('Message route failed', r.reason); });
-  if (!results.some((r) => r.status === 'fulfilled' && r.value === true)) throw new Error('not-sent');
+  // The email copy can take a while, so it carries on in the background (keepalive) once the inbox has the message.
+  const emailed = emailCopy(data).catch((err) => { console.warn('Email copy failed', err); return false; });
+  if (mode === 'live') {
+    try {
+      const db = await sb();
+      check(await db.from('messages').insert(data));
+      return;
+    } catch (err) {
+      console.warn('Inbox save failed', err);
+    }
+  }
+  // No inbox (or it failed): the message only counts as sent if the email copy goes through
+  const ok = await Promise.race([emailed, new Promise((resolve) => setTimeout(() => resolve(false), 30000))]);
+  if (!ok) throw new Error('not-sent');
 }
 
 /* Calls back with the full list, newest first, whenever it changes. Returns an unsubscribe function. */
@@ -424,12 +431,15 @@ export function watchMessages(cb, onError) {
     return () => demoListeners.delete(fn);
   }
   let stopped = false;
+  let last = null;
   const load = async () => {
     if (stopped) return;
     try {
       const db = await sb();
       const rows = check(await db.from('messages').select('*').order('created_at', { ascending: false }));
-      if (!stopped) cb(rows.map(fromMessage));
+      // only redraw when something changed, so an open message or a half-finished delete isn't reset
+      const snap = JSON.stringify(rows);
+      if (!stopped && snap !== last) { last = snap; cb(rows.map(fromMessage)); }
     } catch (err) {
       if (!stopped && onError) onError(err);
     }
