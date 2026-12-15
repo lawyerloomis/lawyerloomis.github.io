@@ -107,6 +107,7 @@ export { h };
 /* An <img> that fills in when its photo arrives from the database */
 function photo(img, size, getMedia, cls) {
   const el = h('img', { class: cls || null, alt: img.alt || '', width: img.w || null, height: img.h || null, loading: 'lazy', decoding: 'async' });
+  el.addEventListener('error', () => el.closest('figure')?.remove());
   getMedia(img.id, size).then((url) => { if (url) el.src = url; else el.closest('figure')?.remove(); }).catch(() => el.closest('figure')?.remove());
   return el;
 }

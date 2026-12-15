@@ -1,28 +1,28 @@
 /* The Loomis Firm: data layer shared by the public site and the admin portal.
 
-   Firebase mode: Firestore + Firebase Auth (free Spark plan; photos are stored in Firestore, so no Cloud Storage or card is needed).
-   Demo mode:     everything lives in this browser's localStorage, so the portal can be tried before Firebase is set up.
-   Off:           no Firebase config and no demo flag. The public site shows only its built-in content.
+   Live mode: Supabase (free plan). Tables and security rules are in supabase-setup.sql.
+   Demo mode: everything lives in this browser's localStorage, so the portal can be tried before Supabase is set up.
+   Off:       no Supabase settings and no demo flag. The public site shows only its built-in content.
 
-   Collections
-     site/content     { [textKey]: html }            text Bonnie changed with the page editor
-     site/motd        { on, text, linkText, link, style, until, everywhere, updatedAt }
-     posts/{id}       { title, body, style, places[], images[{id,w,h,alt}], date, pinned, status, createdAt, updatedAt }
-     media/{id}       { thumb, w, h, createdAt }      small copy of a photo (cards, lists)
-     mediaFull/{id}   { data }                        full-size copy (features, galleries, post pages)
-     messages/{id}    { name, phone, email, topic, message, read, createdAt }
-     admins/{uid}     { email }                       who may use the admin portal (added by hand in the console)
+   Tables
+     site       key 'content' -> { [textKey]: html }   text Bonnie changed with the page editor
+                key 'motd'    -> { on, text, linkText, link, style, until, everywhere }
+     posts      title, body, style, places[], images[{id,w,h,alt}], date, pinned, status, created_at, updated_at
+     messages   name, phone, email, topic, message, read, created_at
+     admins     email                                  who may use the admin portal
+   Photos: storage bucket 'media', files <id>/thumb.jpg and <id>/full.jpg
 */
-import { firebaseConfig } from './firebase-config.js';
-
-const SDK = 'https://www.gstatic.com/firebasejs/11.0.2/';
+import { supabaseConfig, emailCopyTo } from './site-config.js';
 
 function demoWanted() {
   if (window.LOOMIS_DEMO) return true;
   try { return localStorage.getItem('loomis-demo') === '1'; } catch (e) { return false; }
 }
 
-export const mode = firebaseConfig ? 'firebase' : (demoWanted() ? 'demo' : 'off');
+export const mode = supabaseConfig ? 'live' : (demoWanted() ? 'demo' : 'off');
+
+/* The contact form works when either the inbox or the email copy is available */
+export const canReceiveMessages = mode !== 'off' || !!emailCopyTo;
 
 export function enableDemo(on) {
   try { on ? localStorage.setItem('loomis-demo', '1') : localStorage.removeItem('loomis-demo'); } catch (e) { /* storage blocked */ }
@@ -36,37 +36,41 @@ export const todayISO = () => {
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 
 /* ------------------------------------------------------------------ */
-/* Firebase                                                            */
+/* Supabase                                                            */
 /* ------------------------------------------------------------------ */
 
-let fb = null;          // { app, db, fs, lite }
-let fbAuth = null;      // { auth, au }
+let clientPromise = null;
 
-async function firebase({ full = false } = {}) {
-  if (fb && (fb.full || !full)) return fb;
-  const appMod = await import(SDK + 'firebase-app.js');
-  const app = appMod.getApps().length ? appMod.getApp() : appMod.initializeApp(firebaseConfig);
-  const fs = await import(SDK + (full ? 'firebase-firestore.js' : 'firebase-firestore-lite.js'));
-  fb = { app, fs, db: fs.getFirestore(app), full };
-  return fb;
+function sb() {
+  if (clientPromise) return clientPromise;
+  clientPromise = new Promise((resolve, reject) => {
+    const make = () => resolve(window.supabase.createClient(supabaseConfig.url, supabaseConfig.key, {
+      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'loomis-admin-session' }
+    }));
+    if (window.supabase && window.supabase.createClient) return make();
+    const s = document.createElement('script');
+    s.src = new URL('./vendor/supabase.js', import.meta.url).href;
+    s.onload = make;
+    s.onerror = () => { clientPromise = null; reject(Object.assign(new Error('The database can’t be reached right now.'), { code: 'unavailable' })); };
+    document.head.append(s);
+  });
+  return clientPromise;
 }
 
-async function auth() {
-  if (fbAuth) return fbAuth;
-  const { app } = await firebase({ full: true });
-  const au = await import(SDK + 'firebase-auth.js');
-  fbAuth = { au, auth: au.getAuth(app) };
-  return fbAuth;
+/* Throws the Supabase error so explain() can word it */
+function check({ data, error }) {
+  if (error) throw error;
+  return data;
 }
 
-const tsToISO = (v) => (v && typeof v.toDate === 'function') ? v.toDate().toISOString() : (v || null);
-
-function fromDoc(snap) {
-  const d = snap.data() || {};
-  const out = { id: snap.id, ...d };
-  ['createdAt', 'updatedAt'].forEach((k) => { if (k in out) out[k] = tsToISO(out[k]); });
-  return out;
-}
+const fromPost = (r) => r && ({
+  id: r.id, title: r.title, body: r.body, style: r.style, places: r.places || [], images: r.images || [],
+  date: r.date, pinned: r.pinned, status: r.status, createdAt: r.created_at, updatedAt: r.updated_at
+});
+const fromMessage = (r) => ({
+  id: r.id, name: r.name, phone: r.phone, email: r.email, topic: r.topic, message: r.message,
+  read: r.read, createdAt: r.created_at
+});
 
 /* ------------------------------------------------------------------ */
 /* Demo storage                                                        */
@@ -172,13 +176,19 @@ export async function getSite() {
     const d = demoLoad();
     return { content: { ...d.content }, motd: d.motd ? { ...d.motd } : null };
   }
-  if (mode !== 'firebase') return { content: {}, motd: null };
-  const { fs, db } = await firebase();
-  const [c, m] = await Promise.all([
-    fs.getDoc(fs.doc(db, 'site', 'content')),
-    fs.getDoc(fs.doc(db, 'site', 'motd'))
-  ]);
-  return { content: c.exists() ? c.data() : {}, motd: m.exists() ? fromDoc(m) : null };
+  if (mode !== 'live') return { content: {}, motd: null };
+  const db = await sb();
+  const rows = check(await db.from('site').select('key, data, updated_at'));
+  const by = Object.fromEntries(rows.map((r) => [r.key, r]));
+  return {
+    content: (by.content && by.content.data) || {},
+    motd: by.motd ? { ...by.motd.data, updatedAt: by.motd.updated_at } : null
+  };
+}
+
+async function readSiteRow(db, key) {
+  const rows = check(await db.from('site').select('data').eq('key', key));
+  return rows[0] ? rows[0].data || {} : {};
 }
 
 /* patch: { key: html } to set, { key: null } to restore the original text */
@@ -189,19 +199,16 @@ export async function saveContent(patch) {
     demoSave();
     return;
   }
-  const { fs, db } = await firebase();
-  const data = {};
-  Object.entries(patch).forEach(([k, v]) => { data[k] = v === null ? fs.deleteField() : v; });
-  const ref = fs.doc(db, 'site', 'content');
-  const snap = await fs.getDoc(ref);
-  if (snap.exists()) await fs.updateDoc(ref, data);
-  else await fs.setDoc(ref, Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== null)));
+  const db = await sb();
+  const content = await readSiteRow(db, 'content');
+  Object.entries(patch).forEach(([k, v]) => { if (v === null) delete content[k]; else content[k] = v; });
+  check(await db.from('site').upsert({ key: 'content', data: content }));
 }
 
 export async function clearContent() {
   if (mode === 'demo') { demoLoad().content = {}; demoSave(); return; }
-  const { fs, db } = await firebase();
-  await fs.setDoc(fs.doc(db, 'site', 'content'), {});
+  const db = await sb();
+  check(await db.from('site').upsert({ key: 'content', data: {} }));
 }
 
 export async function saveMotd(motd) {
@@ -215,8 +222,8 @@ export async function saveMotd(motd) {
     everywhere: !!motd.everywhere
   };
   if (mode === 'demo') { demoLoad().motd = { ...clean, updatedAt: nowISO() }; demoSave(); return; }
-  const { fs, db } = await firebase();
-  await fs.setDoc(fs.doc(db, 'site', 'motd'), { ...clean, updatedAt: fs.serverTimestamp() });
+  const db = await sb();
+  check(await db.from('site').upsert({ key: 'motd', data: clean }));
 }
 
 /* ------------------------------------------------------------------ */
@@ -232,26 +239,24 @@ export function sortPosts(list) {
 
 export async function listPublishedPosts() {
   if (mode === 'demo') return sortPosts(demoLoad().posts.filter((p) => p.status === 'published'));
-  if (mode !== 'firebase') return [];
-  const { fs, db } = await firebase();
-  const snap = await fs.getDocs(fs.query(fs.collection(db, 'posts'), fs.where('status', '==', 'published')));
-  return sortPosts(snap.docs.map(fromDoc));
+  if (mode !== 'live') return [];
+  const db = await sb();
+  return sortPosts(check(await db.from('posts').select('*').eq('status', 'published')).map(fromPost));
 }
 
 export async function listAllPosts() {
   if (mode === 'demo') return sortPosts(demoLoad().posts);
-  const { fs, db } = await firebase({ full: true });
-  const snap = await fs.getDocs(fs.collection(db, 'posts'));
-  return sortPosts(snap.docs.map(fromDoc));
+  const db = await sb();
+  return sortPosts(check(await db.from('posts').select('*')).map(fromPost));
 }
 
 export async function getPost(id) {
   if (!id) return null;
   if (mode === 'demo') return demoLoad().posts.find((p) => p.id === id) || null;
-  if (mode !== 'firebase') return null;
-  const { fs, db } = await firebase();
-  const snap = await fs.getDoc(fs.doc(db, 'posts', id));
-  return snap.exists() ? fromDoc(snap) : null;
+  if (mode !== 'live') return null;
+  const db = await sb();
+  const rows = check(await db.from('posts').select('*').eq('id', id));
+  return rows[0] ? fromPost(rows[0]) : null;
 }
 
 export async function savePost(post) {
@@ -278,13 +283,14 @@ export async function savePost(post) {
     demoSave();
     return id;
   }
-  const { fs, db } = await firebase({ full: true });
+  const db = await sb();
   if (post.id) {
-    await fs.updateDoc(fs.doc(db, 'posts', post.id), { ...data, updatedAt: fs.serverTimestamp() });
+    check(await db.from('posts').update(data).eq('id', post.id));
     return post.id;
   }
-  const ref = await fs.addDoc(fs.collection(db, 'posts'), { ...data, createdAt: fs.serverTimestamp(), updatedAt: fs.serverTimestamp() });
-  return ref.id;
+  const id = 'post-' + uid();
+  check(await db.from('posts').insert({ id, ...data }));
+  return id;
 }
 
 export async function deletePost(post) {
@@ -295,16 +301,22 @@ export async function deletePost(post) {
     demoSave();
     return;
   }
-  const { fs, db } = await firebase({ full: true });
-  await fs.deleteDoc(fs.doc(db, 'posts', post.id));
+  const db = await sb();
+  check(await db.from('posts').delete().eq('id', post.id));
 }
 
 /* ------------------------------------------------------------------ */
-/* Photos (stored in Firestore as compressed JPEG data URLs)           */
+/* Photos: compressed in the browser, stored in the 'media' bucket     */
 /* ------------------------------------------------------------------ */
 
 const mediaCache = new Map();
+const BUCKET = 'media';
 
+async function dataUrlToBlob(dataUrl) {
+  return (await fetch(dataUrl)).blob();
+}
+
+/* thumb and full are JPEG data URLs made by the admin portal */
 export async function saveMedia({ thumb, full, w, h }) {
   if (mode === 'demo') {
     const d = demoLoad();
@@ -313,11 +325,12 @@ export async function saveMedia({ thumb, full, w, h }) {
     try { demoSave(); } catch (e) { delete d.media[id]; throw e; }
     return id;
   }
-  const { fs, db } = await firebase({ full: true });
-  const ref = fs.doc(fs.collection(db, 'media'));
-  await fs.setDoc(fs.doc(db, 'mediaFull', ref.id), { data: full });
-  await fs.setDoc(ref, { thumb, w, h, createdAt: fs.serverTimestamp() });
-  return ref.id;
+  const db = await sb();
+  const id = 'img-' + uid();
+  const opts = { contentType: 'image/jpeg', cacheControl: '31536000', upsert: false };
+  check(await db.storage.from(BUCKET).upload(`${id}/full.jpg`, await dataUrlToBlob(full), opts));
+  check(await db.storage.from(BUCKET).upload(`${id}/thumb.jpg`, await dataUrlToBlob(thumb), opts));
+  return id;
 }
 
 /* size: 'thumb' or 'full'. Returns a URL usable as <img src>, or null. */
@@ -329,10 +342,8 @@ export async function getMedia(id, size = 'thumb') {
     const m = demoLoad().media[id];
     if (m) url = size === 'full' ? m.full : m.thumb;
     if (url && url.startsWith('URL:')) url = new URL(url.slice(4), new URL('../', import.meta.url)).href;
-  } else if (mode === 'firebase') {
-    const { fs, db } = await firebase();
-    const snap = await fs.getDoc(fs.doc(db, size === 'full' ? 'mediaFull' : 'media', id));
-    if (snap.exists()) url = size === 'full' ? snap.data().data : snap.data().thumb;
+  } else if (mode === 'live' && /^[\w-]+$/.test(String(id))) {
+    url = `${supabaseConfig.url.replace(/\/+$/, '')}/storage/v1/object/public/${BUCKET}/${id}/${size === 'full' ? 'full' : 'thumb'}.jpg`;
   }
   mediaCache.set(key, url);
   return url;
@@ -346,14 +357,35 @@ export async function deleteMedia(id) {
     demoSave();
     return;
   }
-  const { fs, db } = await firebase({ full: true });
-  await fs.deleteDoc(fs.doc(db, 'media', id));
-  await fs.deleteDoc(fs.doc(db, 'mediaFull', id));
+  const db = await sb();
+  check(await db.storage.from(BUCKET).remove([`${id}/thumb.jpg`, `${id}/full.jpg`]));
 }
 
 /* ------------------------------------------------------------------ */
 /* Contact messages                                                    */
 /* ------------------------------------------------------------------ */
+
+/* A copy of each message by email, through FormSubmit.co. Resolves true if it was accepted. */
+async function emailCopy(data) {
+  if (!emailCopyTo) return false;
+  const res = await fetch('https://formsubmit.co/ajax/' + encodeURIComponent(emailCopyTo), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      _subject: `New website message from ${data.name || 'a visitor'}`,
+      _template: 'table',
+      _replyto: data.email || undefined,
+      Name: data.name,
+      Phone: data.phone,
+      Email: data.email,
+      'Help with': data.topic,
+      Message: data.message,
+      'Sent from': location.origin + location.pathname
+    })
+  });
+  const out = await res.json().catch(() => ({}));
+  return res.ok && String(out.success) === 'true';
+}
 
 export async function sendMessage(msg) {
   const data = {
@@ -361,21 +393,29 @@ export async function sendMessage(msg) {
     phone: String(msg.phone || '').trim().slice(0, 39),
     email: String(msg.email || '').trim().slice(0, 199),
     topic: String(msg.topic || '').trim().slice(0, 99),
-    message: String(msg.message || '').trim().slice(0, 4999),
-    read: false
+    message: String(msg.message || '').trim().slice(0, 4999)
   };
   if (mode === 'demo') {
-    demoLoad().messages.unshift({ id: 'msg-' + uid(), ...data, createdAt: nowISO() });
+    demoLoad().messages.unshift({ id: 'msg-' + uid(), ...data, read: false, createdAt: nowISO() });
     demoSave();
     demoNotify();
     return;
   }
-  if (mode !== 'firebase') throw new Error('not-configured');
-  const { fs, db } = await firebase();
-  await fs.addDoc(fs.collection(db, 'messages'), { ...data, createdAt: fs.serverTimestamp() });
+  const inbox = mode === 'live'
+    ? (async () => {
+        const db = await sb();
+        check(await db.from('messages').insert(data));
+        return true;
+      })()
+    : Promise.resolve(false);
+  const results = await Promise.allSettled([inbox, emailCopy(data)]);
+  results.forEach((r) => { if (r.status === 'rejected') console.warn('Message route failed', r.reason); });
+  if (!results.some((r) => r.status === 'fulfilled' && r.value === true)) throw new Error('not-sent');
 }
 
 /* Calls back with the full list, newest first, whenever it changes. Returns an unsubscribe function. */
+const messageWatchers = new Set();
+
 export function watchMessages(cb, onError) {
   if (mode === 'demo') {
     const fn = (list) => cb(list.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))));
@@ -383,18 +423,31 @@ export function watchMessages(cb, onError) {
     fn(demoLoad().messages);
     return () => demoListeners.delete(fn);
   }
-  let stop = () => {};
-  let cancelled = false;
-  firebase({ full: true }).then(({ fs, db }) => {
-    if (cancelled) return;
-    stop = fs.onSnapshot(
-      fs.query(fs.collection(db, 'messages'), fs.orderBy('createdAt', 'desc')),
-      (snap) => cb(snap.docs.map(fromDoc)),
-      (err) => onError && onError(err)
-    );
-  });
-  return () => { cancelled = true; stop(); };
+  let stopped = false;
+  const load = async () => {
+    if (stopped) return;
+    try {
+      const db = await sb();
+      const rows = check(await db.from('messages').select('*').order('created_at', { ascending: false }));
+      if (!stopped) cb(rows.map(fromMessage));
+    } catch (err) {
+      if (!stopped && onError) onError(err);
+    }
+  };
+  const onVisible = () => { if (document.visibilityState === 'visible') load(); };
+  const timer = setInterval(load, 30000);
+  document.addEventListener('visibilitychange', onVisible);
+  messageWatchers.add(load);
+  load();
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', onVisible);
+    messageWatchers.delete(load);
+  };
 }
+
+const refreshMessages = () => messageWatchers.forEach((fn) => fn());
 
 export async function updateMessage(id, patch) {
   if (mode === 'demo') {
@@ -404,8 +457,11 @@ export async function updateMessage(id, patch) {
     demoNotify();
     return;
   }
-  const { fs, db } = await firebase({ full: true });
-  await fs.updateDoc(fs.doc(db, 'messages', id), patch);
+  const db = await sb();
+  const allowed = {};
+  if ('read' in patch) allowed.read = !!patch.read;
+  check(await db.from('messages').update(allowed).eq('id', id));
+  refreshMessages();
 }
 
 export async function deleteMessage(id) {
@@ -416,15 +472,18 @@ export async function deleteMessage(id) {
     demoNotify();
     return;
   }
-  const { fs, db } = await firebase({ full: true });
-  await fs.deleteDoc(fs.doc(db, 'messages', id));
+  const db = await sb();
+  check(await db.from('messages').delete().eq('id', id));
+  refreshMessages();
 }
 
 /* ------------------------------------------------------------------ */
 /* Sign-in                                                             */
 /* ------------------------------------------------------------------ */
 
-/* cb(user, isAdmin). user is { email, uid } or null. */
+const demoAuthListeners = new Set();
+
+/* cb(user, isAdmin). user is { email, uid } or null. Called again only when the signed-in person changes. */
 export function onAuth(cb) {
   if (mode === 'demo') {
     let email = null;
@@ -433,23 +492,28 @@ export function onAuth(cb) {
     demoAuthListeners.add(cb);
     return () => demoAuthListeners.delete(cb);
   }
-  if (mode !== 'firebase') { setTimeout(() => cb(null, false), 0); return () => {}; }
-  let stop = () => {};
-  auth().then(async ({ au, auth: a }) => {
-    stop = au.onAuthStateChanged(a, async (u) => {
-      if (!u) return cb(null, false);
-      let admin = false;
-      try {
-        const { fs, db } = await firebase({ full: true });
-        admin = (await fs.getDoc(fs.doc(db, 'admins', u.uid))).exists();
-      } catch (e) { admin = false; }
-      cb({ email: u.email, uid: u.uid }, admin);
-    });
-  });
-  return () => stop();
+  if (mode !== 'live') { setTimeout(() => cb(null, false), 0); return () => {}; }
+  let sub = null;
+  let last = undefined;
+  let stopped = false;
+  sb().then((db) => {
+    if (stopped) return;
+    sub = db.auth.onAuthStateChange((event, session) => {
+      const u = session && session.user;
+      const key = u ? u.id : null;
+      if (key === last) return;
+      last = key;
+      // Supabase asks not to call it again from inside this callback, so check admin rights just after
+      setTimeout(async () => {
+        if (!u) return cb(null, false);
+        let admin = false;
+        try { admin = check(await db.rpc('is_admin')) === true; } catch (e) { admin = false; }
+        cb({ email: u.email, uid: u.id }, admin);
+      }, 0);
+    }).data.subscription;
+  }).catch(() => cb(null, false));
+  return () => { stopped = true; if (sub) sub.unsubscribe(); };
 }
-
-const demoAuthListeners = new Set();
 
 export async function signIn(email, password) {
   if (mode === 'demo') {
@@ -457,8 +521,8 @@ export async function signIn(email, password) {
     demoAuthListeners.forEach((cb) => cb({ email: email || 'demo@lawyerloomis.com', uid: 'demo' }, true));
     return;
   }
-  const { au, auth: a } = await auth();
-  await au.signInWithEmailAndPassword(a, email, password);
+  const db = await sb();
+  check(await db.auth.signInWithPassword({ email, password }));
 }
 
 export async function signOut() {
@@ -467,37 +531,43 @@ export async function signOut() {
     demoAuthListeners.forEach((cb) => cb(null, false));
     return;
   }
-  const { au, auth: a } = await auth();
-  await au.signOut(a);
-}
-
-export async function resetPassword(email) {
-  if (mode === 'demo') return;
-  const { au, auth: a } = await auth();
-  await au.sendPasswordResetEmail(a, email);
+  const db = await sb();
+  await db.auth.signOut();
 }
 
 export async function changePassword(current, next) {
   if (mode === 'demo') return;
-  const { au, auth: a } = await auth();
-  const u = a.currentUser;
-  const cred = au.EmailAuthProvider.credential(u.email, current);
-  await au.reauthenticateWithCredential(u, cred);
-  await au.updatePassword(u, next);
+  const db = await sb();
+  const { data } = await db.auth.getUser();
+  const email = data && data.user && data.user.email;
+  if (!email) throw Object.assign(new Error('Sign in again, then change your password.'), { code: 'no_session' });
+  // confirm the current password first
+  const again = await db.auth.signInWithPassword({ email, password: current });
+  if (again.error) throw Object.assign(new Error('Your current password isn’t right.'), { code: 'wrong_current' });
+  check(await db.auth.updateUser({ password: next }));
 }
 
-/* Friendly wording for Firebase errors */
+/* Friendly wording for errors */
 export function explain(err) {
-  const code = (err && err.code) || '';
+  const code = String((err && (err.code || err.error_code)) || '');
+  const text = String((err && err.message) || '');
   const map = {
-    'auth/invalid-credential': 'That email and password don’t match. Check them and try again, or reset your password.',
-    'auth/wrong-password': 'That password isn’t right. Try again, or reset your password.',
-    'auth/user-not-found': 'There’s no account with that email.',
-    'auth/too-many-requests': 'Too many tries. Wait a few minutes, or reset your password.',
-    'auth/network-request-failed': 'You appear to be offline. Check your connection and try again.',
-    'auth/weak-password': 'Choose a longer password: at least 8 characters.',
-    'permission-denied': 'This account doesn’t have permission to do that. Ask whoever manages the website to add it as an admin.',
-    'unavailable': 'The database can’t be reached right now. Check your connection and try again.'
+    invalid_credentials: 'That email and password don’t match. Check them and try again.',
+    wrong_current: 'Your current password isn’t right.',
+    no_session: 'Sign in again, then change your password.',
+    over_request_rate_limit: 'Too many tries. Wait a few minutes and try again.',
+    over_email_send_rate_limit: 'Too many tries. Wait a few minutes and try again.',
+    weak_password: 'Choose a longer password: at least 8 characters.',
+    same_password: 'That’s already your password. Choose a new one.',
+    user_banned: 'This account has been switched off.',
+    '42501': 'This account doesn’t have permission to do that. Ask Joe to add it as an admin.',
+    PGRST301: 'You’ve been signed out. Sign in again and try once more.',
+    unavailable: 'The database can’t be reached right now. Check your connection and try again.'
   };
-  return map[code] || (err && err.message) || 'Something went wrong. Try again.';
+  if (map[code]) return map[code];
+  if (/row-level security|permission denied/i.test(text)) return map['42501'];
+  if (/JWT expired/i.test(text)) return map.PGRST301;
+  if (/Failed to fetch|NetworkError|Load failed/i.test(text)) return 'You appear to be offline, or the database can’t be reached. Check your connection and try again.';
+  if (/payload too large|exceeded the maximum allowed size/i.test(text)) return 'That photo is too large. Try a smaller one.';
+  return text || 'Something went wrong. Try again.';
 }

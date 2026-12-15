@@ -93,7 +93,7 @@ function setupContactForm() {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (form.elements.company && form.elements.company.value) { form.reset(); status.textContent = 'Message sent.'; return; }
-    if (store.mode === 'off') {
+    if (!store.canReceiveMessages) {
       status.textContent = 'Online messages aren’t connected yet. Please call (843) 299-0400 and we’ll set up your consultation.';
       return;
     }

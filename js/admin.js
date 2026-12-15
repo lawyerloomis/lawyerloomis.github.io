@@ -62,16 +62,9 @@ $('#login-form').addEventListener('submit', async (e) => {
 });
 
 $('#forgot').addEventListener('click', async () => {
-  const email = $('#l-email').value.trim();
   const status = $('#login-status');
-  if (!email) { status.textContent = 'Type your email above first, then tap “Forgot your password?” again.'; $('#l-email').focus(); return; }
   if (store.mode === 'demo') { status.textContent = 'In demo mode no email is sent.'; return; }
-  try {
-    await store.resetPassword(email);
-    status.textContent = `We sent a link to ${email} to set a new password. Check your inbox and spam folder.`;
-  } catch (err) {
-    status.textContent = store.explain(err);
-  }
+  status.textContent = 'Ask Joe to set a new password for you. It takes him a minute, and then you can change it to one you like under Account.';
 });
 
 $('#sign-out').addEventListener('click', async () => {

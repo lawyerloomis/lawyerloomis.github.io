@@ -1,6 +1,6 @@
 # The Loomis Firm website
 
-A static site for GitHub Pages with an admin portal backed by Firebase. Clean addresses on lawyerloomis.com.
+A static site for GitHub Pages with an admin portal backed by Supabase. Clean addresses on lawyerloomis.com.
 
 | Address | What it is |
 | --- | --- |
@@ -11,7 +11,7 @@ A static site for GitHub Pages with an admin portal backed by Firebase. Clean ad
 | `/admin/` | Bonnie's admin portal: messages, posts, message of the day, page text |
 | `/book/` | Forwards to `/contact/` |
 
-**Connecting Firebase:** see `SETUP.md`.
+**The database, admin logins and the contact inbox:** see `SETUP.md`.
 
 ## 1. Put the site on GitHub
 
@@ -36,11 +36,12 @@ A static site for GitHub Pages with an admin portal backed by Firebase. Clean ad
 
 - `index.html`, `about/`, `services/`, `contact/`, `blog/`, `admin/`, `book/`, `404.html`
 - `css/style.css`: the site's look; colors and fonts are at the top. `css/admin.css`: the portal
-- `js/firebase-config.js`: Firebase settings (paste them here)
-- `js/store.js`: everything that talks to Firebase
+- `js/site-config.js`: Supabase settings and where contact-form email copies go
+- `js/store.js`: everything that talks to the database
+- `js/vendor/supabase.js`: the Supabase library (version 2.119.2)
 - `js/render.js`: how posts and the message of the day are drawn
 - `js/site.js`: public pages (posts, banner, contact form, page editing)
 - `js/admin.js`: the admin portal
 - `js/main.js`: menu and animations
-- `firestore.rules`: database security rules to paste into Firebase
+- `supabase-setup.sql`: database tables and security rules (run in Supabase's SQL Editor)
 - `images/`: photos and logo
