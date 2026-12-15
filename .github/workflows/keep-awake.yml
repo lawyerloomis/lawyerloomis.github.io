@@ -1,0 +1,18 @@
+# Supabase pauses free projects after about a week with no activity.
+# Website visits keep it awake; this is a backup that checks in every few days.
+name: Keep the database awake
+
+on:
+  schedule:
+    - cron: "23 14 */3 * *"
+  workflow_dispatch:
+
+jobs:
+  check-in:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read the site settings from Supabase
+        run: |
+          curl -fsS "https://mwuxyixujdnpdzuixlnx.supabase.co/rest/v1/site?select=key" \
+            -H "apikey: sb_publishable_Mb9tI_o9V2cZDKliQzHY_g_2fzAp9zi" > /dev/null
+          echo "Database is awake."
