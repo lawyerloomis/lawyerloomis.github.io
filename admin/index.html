@@ -24,7 +24,7 @@
     <h1>Loomis Firm admin</h1>
     <p class="login-note" id="login-note">Sign in to read messages and update the website.</p>
 
-    <form class="form" id="login-form">
+    <form class="form" id="login-form" onsubmit="return false">
       <div class="field">
         <label for="l-email">Email</label>
         <input id="l-email" type="email" autocomplete="username" required>
@@ -215,7 +215,7 @@
         </div>
       </div>
       <div class="motd-grid">
-        <form class="form" id="motd-form">
+        <form class="form" id="motd-form" onsubmit="return false">
           <label class="switch"><input type="checkbox" id="m-on"><span class="switch-ui" aria-hidden="true"></span> Show the message on the website</label>
           <div class="field">
             <label for="m-text">Message</label>
@@ -306,7 +306,7 @@
           <p class="panel-lede">Signed in as <strong id="who"></strong>.</p>
         </div>
       </div>
-      <form class="form narrow" id="pw-form">
+      <form class="form narrow" id="pw-form" onsubmit="return false">
         <h2>Change your password</h2>
         <div class="field"><label for="pw-now">Current password</label><input id="pw-now" type="password" autocomplete="current-password" required></div>
         <div class="field"><label for="pw-new">New password</label><input id="pw-new" type="password" autocomplete="new-password" minlength="8" required><span class="hint">At least 8 characters.</span></div>
