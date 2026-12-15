@@ -104,6 +104,9 @@ const h = (tag, attrs = {}, ...kids) => {
 };
 export { h };
 
+/* Element.append() would print an empty slot as the word "null", so skip empty ones */
+const put = (el, ...kids) => { kids.flat().forEach((c) => { if (c) el.append(c); }); return el; };
+
 /* An <img> that fills in when its photo arrives from the database */
 function photo(img, size, getMedia, cls) {
   const el = h('img', { class: cls || null, alt: img.alt || '', width: img.w || null, height: img.h || null, loading: 'lazy', decoding: 'async' });
@@ -127,23 +130,23 @@ export function renderPost(post, ctx) {
 
   if (style === 'feature') {
     const ex = excerpt(body, 320);
-    art.append(
+    put(art, 
       imgs[0] ? h('figure', { class: 'post-media' }, h('div', { class: 'folio wide leather stitched' }, photo(imgs[0], 'full', ctx.getMedia))) : null,
       h('div', { class: 'post-text' }, dateEl(post), titleEl, h('p', { class: 'post-excerpt', text: ex.text }), ex.cut ? more('Read the full post') : null)
     );
     if (!imgs[0]) art.classList.add('no-media');
   } else if (style === 'note') {
     art.classList.add('stitched');
-    art.append(dateEl(post), titleEl, h('div', { class: 'post-body', html: body }));
+    put(art, dateEl(post), titleEl, h('div', { class: 'post-body', html: body }));
   } else if (style === 'gallery') {
     const ex = excerpt(body, 200);
-    art.append(dateEl(post), titleEl,
+    put(art, dateEl(post), titleEl,
       ex.text ? h('p', { class: 'post-excerpt', text: ex.text }) : null,
       imgs.length ? h('div', { class: 'post-gallery' }, imgs.slice(0, 6).map((i) => h('figure', {}, photo(i, 'thumb', ctx.getMedia)))) : null,
       (ex.cut || imgs.length > 6) ? more('See the whole post') : null);
   } else {
     const ex = excerpt(body, 170);
-    art.append(
+    put(art, 
       imgs[0] ? h('figure', { class: 'post-media' }, photo(imgs[0], 'thumb', ctx.getMedia)) : null,
       h('div', { class: 'post-text' }, dateEl(post), titleEl, h('p', { class: 'post-excerpt', text: ex.text }), ex.cut ? more('Read more') : null)
     );
